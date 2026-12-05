@@ -346,13 +346,15 @@ def conviction(side_pct: float, er: float, above_vwap: Optional[bool], bu: Optio
 
 
 def choose_picks(board: list[dict], r: Rules) -> dict[str, str]:
-    """RULE text per board symbol: top N after sector cap and event-risk filters."""
+    """RULE text per board symbol: the strongest N by rank after the event-risk and sector-cap filters.
+
+    A trade plan is not required: the strongest movers are picked even when they are past their
+    fixed levels; the card then says why there is no plan.
+    """
     rules, per_sector, picked = {}, {}, 0
     for st in board:
         if st["ev"]:
             rules[st["s"]] = "NOT PICKED · event risk"
-        elif st.get("setup") is None:
-            rules[st["s"]] = "NOT PICKED · " + (st.get("noset") or "no setup")
         elif per_sector.get(st["sec"], 0) >= r.sector_cap:
             rules[st["s"]] = "NOT PICKED · sector cap"
         elif picked >= r.picks:
@@ -563,7 +565,8 @@ class Engine:
         details = {}
         for x in board_bull + board_bear:
             details[x["s"]] = {
-                "setup": _round_setup(x["setup"]), "vp": volume_profile(x["_bars"]),
+                "setup": _round_setup(x["setup"]), "noset": None if x["setup"] else x.get("noset"),
+                "vp": volume_profile(x["_bars"]),
                 "spark": [_r(b["c"]) for b in x["_bars"]],
             }
         board = {
@@ -590,7 +593,7 @@ class Engine:
             return None
         setup = x["setup"] or self._plan(x, None, lock=False)
         return {
-            "stock": _public(x), "setup": _round_setup(setup),
+            "stock": _public(x), "setup": _round_setup(setup), "noset": None if setup else x.get("noset"),
             "candles": [[b["t"], b["o"], b["h"], b["l"], b["c"], b.get("v") or 0] for b in x["_bars"]],
             "vwap": [_r(v) for v in x["_vw"]],
             "obs": [{"dir": o["dir"], "lo": o["lo"], "hi": o["hi"], "t0": o["t0"], "t1": o["t1"],

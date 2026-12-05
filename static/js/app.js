@@ -216,15 +216,30 @@
     if (el.children.length !== n) el.innerHTML = Array.from({ length: n }, () => '<article class="card empty"></article>').join('');
     [...el.children].forEach((card, i) => {
       const sym = picks[i], x = sym && S.by[sym], det = sym && b.details[sym];
-      if (!x || !det || !det.setup) {
+      if (!x || !det) {
         card.className = 'card empty'; card.removeAttribute('data-s');
-        card.innerHTML = `<span>Waiting for a clean ${sd === 'bull' ? 'bullish' : 'bearish'} setup…</span>`;
+        card.innerHTML = `<span>Waiting for ${sd === 'bull' ? 'bullish' : 'bearish'} movers…</span>`;
         return;
       }
-      const s = det.setup, L = s.labels, isB = sd === 'bull';
-      card.className = 'card'; card.dataset.s = sym;
-      const goal = s.t2 ?? s.t1, span = Math.abs(goal - s.stop) || 1;
-      const pos = Math.max(0, Math.min(100, (isB ? (x.ltp - s.stop) : (s.stop - x.ltp)) / span * 100));
+      // Picks are the strongest movers; the fixed-level plan is shown when there is one.
+      const s = det.setup, isB = sd === 'bull', L = s ? s.labels : { stop: '–', t1: '–', t2: '–' };
+      card.className = 'card' + (s ? '' : ' noplan'); card.dataset.s = sym;
+      const goal = s ? (s.t2 ?? s.t1) : null, span = s ? (Math.abs(goal - s.stop) || 1) : 1;
+      const pos = s ? Math.max(0, Math.min(100, (isB ? (x.ltp - s.stop) : (s.stop - x.ltp)) / span * 100)) : 0;
+      const why = det.noset || 'no plan';
+      const pill = s
+        ? `<span class="st ${stCls(planStatus(s))}" title="${s.locked && s.lockedAt ? 'Plan locked ' + hhmm(s.lockedAt) : 'Not locked: plans only lock during market hours'}">${esc(planStatus(s))}</span>`
+        : `<span class="st" title="No fixed-level plan: ${esc(why)}">${esc(why.toUpperCase())}</span>`;
+      const levels = s ? `
+          <div><small>STOP · ${esc(L.stop)}</small><b class="stop">${px(s.stop)}</b></div>
+          <div><small>ENTRY · ${esc(s.entry)}</small><b>${px(Math.min(...s.zone))}–${px(Math.max(...s.zone))}</b></div>
+          <div><small>T1 · ${esc(L.t1)}</small><b>${px(s.t1)}</b></div>
+          <div><small>T2 · ${esc(L.t2)}</small><b>${px(s.t2)}</b></div>
+          <div><small>RISK</small><b>${s.riskPct == null ? '–' : s.riskPct.toFixed(2) + '%'}</b></div>
+          <div><small>R:R</small><b>${s.rr == null ? '–' : '1:' + s.rr.toFixed(1)}</b></div>`
+        : `<div class="cd-why"><small>NO FIXED-LEVEL PLAN</small><b>${esc(NOPLAN_TEXT[why] || why)}</b></div>
+          <div><small>FROM OPEN</small><b>${pct(x.mv)}</b></div>
+          <div><small>VWAP</small><b>${px(x.vw)}</b></div>`;
       card.innerHTML = `
         <div class="cd-l">
           <div class="cd-name"><span class="mono-logo" style="background:linear-gradient(135deg,hsl(${hue(sym)} 70% 50%),hsl(${hue(sym)} 70% 30%))">${esc(initials(sym))}</span>
@@ -234,27 +249,27 @@
           <div class="cd-px">₹${px(x.ltp)} <span>${sgn(x.chgAbs)}</span><em>P${x.p.toFixed(1)}</em></div>
         </div>
         <div class="cd-r">
-          <div class="cd-tag"><span class="st ${stCls(planStatus(s))}" title="${s.locked && s.lockedAt ? 'Plan locked ' + hhmm(s.lockedAt) : 'Not locked: plans only lock during market hours'}">${esc(planStatus(s))}</span>${x.bu ? `<b>${esc(x.bu)}</b>` : ''}OI ${pct(x.oiChg, 1)}</div>
+          <div class="cd-tag">${pill}${x.bu ? `<b>${esc(x.bu)}</b>` : ''}OI ${pct(x.oiChg, 1)}</div>
           <canvas class="cd-mini"></canvas>
         </div>
-        <div class="cd-lv">
-          <div><small>STOP · ${esc(L.stop)}</small><b class="stop">${px(s.stop)}</b></div>
-          <div><small>ENTRY · ${esc(s.entry)}</small><b>${px(Math.min(...s.zone))}–${px(Math.max(...s.zone))}</b></div>
-          <div><small>T1 · ${esc(L.t1)}</small><b>${px(s.t1)}</b></div>
-          <div><small>T2 · ${esc(L.t2)}</small><b>${px(s.t2)}</b></div>
-          <div><small>RISK</small><b>${s.riskPct == null ? '–' : s.riskPct.toFixed(2) + '%'}</b></div>
-          <div><small>R:R</small><b>${s.rr == null ? '–' : '1:' + s.rr.toFixed(1)}</b></div>
+        <div class="cd-lv">${levels}
         </div>
-        <div class="cd-bar" title="Price between the stop (${esc(L.stop)}) and the last target (${esc(s.t2 != null ? L.t2 : L.t1)})"><i style="left:${pos}%"></i></div>`;
+        ${s ? `<div class="cd-bar" title="Price between the stop (${esc(L.stop)}) and the last target (${esc(s.t2 != null ? L.t2 : L.t1)})"><i style="left:${pos}%"></i></div>` : '<div class="cd-bar off"></div>'}`;
       drawMini($('canvas', card), det, x);
     });
   }
+  const NOPLAN_TEXT = {
+    'beyond ladder': 'Price is past R3 / S3: no fixed level left ahead',
+    'targets reached today': 'Every fixed level ahead was already reached today',
+    'no level behind price': 'No fixed level far enough behind price for a stop',
+    'no levels yet': "Waiting for yesterday's data to build the levels",
+  };
   const stCls = st => ({ 'ZONE FORMED': 'new', 'T1 HIT': 'good', 'T2 HIT': 'good', STOPPED: 'bad', 'IN ZONE': 'zone' }[st] || '');
   function drawMini(cv, det, x) {
     const { ctx, w, h } = fitCanvas(cv);
     const sp = det.spark.filter(v => v != null), s = det.setup;
     if (sp.length < 2) return;
-    const lv = [s.stop, s.t1, s.t2, s.zone[0], s.zone[1]].filter(v => v != null);
+    const lv = s ? [s.stop, s.t1, s.t2, s.zone[0], s.zone[1]].filter(v => v != null) : [];
     let lo = Math.min(...sp, ...lv), hi = Math.max(...sp, ...lv);
     const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
     const n = Math.max(sp.length + 6, 30);
@@ -262,7 +277,7 @@
     const col = side(x);
     ctx.fillStyle = A(sideRgb(x), 0.16);
     const zx = X(Math.max(0, sp.length - 12));
-    ctx.fillRect(zx, Y(s.zone[1]), w - zx, Math.max(2, Y(s.zone[0]) - Y(s.zone[1])));
+    if (s) ctx.fillRect(zx, Y(s.zone[1]), w - zx, Math.max(2, Y(s.zone[0]) - Y(s.zone[1])));
     const grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, A(sideRgb(x), 0.45));
     grad.addColorStop(1, A(sideRgb(x), 0));
@@ -271,7 +286,7 @@
     ctx.fillStyle = grad; ctx.fill();
     ctx.beginPath(); sp.forEach((v, i) => (i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v))));
     ctx.strokeStyle = col; ctx.lineWidth = 1.4; ctx.shadowColor = col; ctx.shadowBlur = 6 * C.glow; ctx.stroke(); ctx.shadowBlur = 0;
-    const lines = [[s.stop, C.yellow, 'STOP'], [s.t1, A(C.ink, 0.8), 'T1'], [s.t2, A(C.ink, 0.8), 'T2']];
+    const lines = s ? [[s.stop, C.yellow, 'STOP'], [s.t1, A(C.ink, 0.8), 'T1'], [s.t2, A(C.ink, 0.8), 'T2']] : [];
     ctx.font = '600 8px JetBrains Mono, monospace'; ctx.textAlign = 'right';
     const used = [];
     for (const [v, c, l] of lines) {
@@ -761,7 +776,7 @@
         ${row('ENTRY', s ? `${esc(s.entry)} ${px(Math.min(...s.zone))}–${px(Math.max(...s.zone))}` : '–')}
         ${row('Z / STOP', s ? `${px(s.z)} · <span class="hl">${px(s.stop)} ${esc(L.stop)}</span>` : '–')}
         ${row('T1 / T2', s ? `${px(s.t1)} ${esc(L.t1)} · ${px(s.t2)} ${esc(L.t2)}` : '–')}
-        ${row('PLAN', s ? `<span class="st ${stCls(planStatus(s))}">${esc(planStatus(s))}</span> · R:R ${s.rr != null ? '1:' + s.rr.toFixed(1) : '–'}${s.locked && s.lockedAt ? ' · 🔒 ' + hhmm(s.lockedAt) : ' · not locked'}` : '–')}
+        ${row('PLAN', s ? `<span class="st ${stCls(planStatus(s))}">${esc(planStatus(s))}</span> · R:R ${s.rr != null ? '1:' + s.rr.toFixed(1) : '–'}${s.locked && s.lockedAt ? ' · 🔒 ' + hhmm(s.lockedAt) : ' · not locked'}` : esc(d.noset ? 'no plan · ' + d.noset : '–'))}
         ${row('RULE', esc(x.rule || '–'), (x.rule || '').startsWith('PICK') ? (isB ? 'up' : 'dn') : '')}
       </div>
       <canvas class="p-chart"></canvas>`;

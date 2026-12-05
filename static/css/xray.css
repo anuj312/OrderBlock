@@ -479,6 +479,11 @@ b, .t-chg, .t-px, .cd-lv b, .p-grid span, .cnt b, .clock { font-variant-numeric:
 .st.good { color: var(--bull-2); background: rgba(var(--bull-rgb), .12); border-color: rgba(var(--bull-rgb), .4); }
 .st.bad { color: var(--bear-2); background: rgba(var(--bear-rgb), .1); border-color: rgba(var(--bear-rgb), .4); }
 .cd-lv small { text-transform: none; }
+/* a pick with no fixed-level plan: say why, show the move instead of levels */
+.card.noplan .cd-lv { grid-template-columns: 1fr auto auto; }
+.cd-why { min-width: 0; }
+.cd-why b { white-space: normal !important; font: 600 9.5px/1.25 var(--sans) !important; color: var(--card-sub) !important; }
+.cd-bar.off { opacity: .25; }
 /* ZONE FORMED: a plan locked in the last 5 minutes, side-coloured and pulsing */
 .st.new { color: var(--bull-2); background: rgba(var(--bull-rgb), .14); border-color: rgba(var(--bull-rgb), .55); animation: stNewB 1.4s ease-in-out infinite; }
 .bear .st.new, .pop.bear .st.new { color: var(--bear-2); background: rgba(var(--bear-rgb), .12); border-color: rgba(var(--bear-rgb), .55); animation-name: stNewR; }

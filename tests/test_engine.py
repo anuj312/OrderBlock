@@ -179,11 +179,11 @@ def test_picks_respect_sector_cap_event_risk_and_setup():
         {"s": "G", "sec": "AUTO", "side": "bull", "ev": False, "setup": setup},
     ]
     rules = choose_picks(board, R)
-    assert [s for s, r in rules.items() if r.startswith("PICK")] == ["A", "B", "F"]
+    # strongest movers by rank: a stock without a plan (E, past its levels) is still picked
+    assert [s for s, r in rules.items() if r.startswith("PICK")] == ["A", "B", "E"]
     assert rules["C"].endswith("sector cap")
     assert rules["D"].endswith("event risk")
-    assert rules["E"].endswith("beyond ladder")
-    assert rules["G"].endswith("outside top 3")
+    assert rules["F"].endswith("outside top 3") and rules["G"].endswith("outside top 3")
 
 
 def test_conviction_bounds():
