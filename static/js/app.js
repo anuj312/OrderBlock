@@ -31,7 +31,7 @@
   function planStatus(s) {
     if (!s) return null;
     const st = s.status || 'OPEN', now = S.board && S.board.status.now;
-    return st === 'OPEN' && s.lockedAt && now && now - s.lockedAt < ZONE_NEW_SEC ? 'ZONE FORMED' : st;
+    return st === 'OPEN' && s.locked && s.lockedAt && now && now - s.lockedAt < ZONE_NEW_SEC ? 'ZONE FORMED' : st;
   }
   const RM = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const SESSION_SEC = 22500; // 09:15 -> 15:30
@@ -185,7 +185,7 @@
     el.hidden = false;
     el.textContent = rank > 7 ? ST_SHORT[st] : st;
     el.className = 'st t-st ' + stCls(st);
-    el.title = `${st} · entry ${s.entry} ${px(Math.min(...s.zone))}–${px(Math.max(...s.zone))} · stop ${px(s.stop)} · T1 ${px(s.t1)}` +
+    el.title = `${st}${s.locked ? '' : ' (not locked)'} · entry ${s.entry} ${px(Math.min(...s.zone))}–${px(Math.max(...s.zone))} · stop ${px(s.stop)} · T1 ${px(s.t1)}` +
       (s.t2 != null ? ` · T2 ${px(s.t2)}` : '');
     if (el.dataset.st && el.dataset.st !== st) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
     el.dataset.st = st;
@@ -234,7 +234,7 @@
           <div class="cd-px">₹${px(x.ltp)} <span>${sgn(x.chgAbs)}</span><em>P${x.p.toFixed(1)}</em></div>
         </div>
         <div class="cd-r">
-          <div class="cd-tag"><span class="st ${stCls(planStatus(s))}" title="Plan locked ${s.lockedAt ? hhmm(s.lockedAt) : ''}">${esc(planStatus(s))}</span>${x.bu ? `<b>${esc(x.bu)}</b>` : ''}OI ${pct(x.oiChg, 1)}</div>
+          <div class="cd-tag"><span class="st ${stCls(planStatus(s))}" title="${s.locked && s.lockedAt ? 'Plan locked ' + hhmm(s.lockedAt) : 'Not locked: plans only lock during market hours'}">${esc(planStatus(s))}</span>${x.bu ? `<b>${esc(x.bu)}</b>` : ''}OI ${pct(x.oiChg, 1)}</div>
           <canvas class="cd-mini"></canvas>
         </div>
         <div class="cd-lv">
@@ -761,7 +761,7 @@
         ${row('ENTRY', s ? `${esc(s.entry)} ${px(Math.min(...s.zone))}–${px(Math.max(...s.zone))}` : '–')}
         ${row('Z / STOP', s ? `${px(s.z)} · <span class="hl">${px(s.stop)} ${esc(L.stop)}</span>` : '–')}
         ${row('T1 / T2', s ? `${px(s.t1)} ${esc(L.t1)} · ${px(s.t2)} ${esc(L.t2)}` : '–')}
-        ${row('PLAN', s ? `<span class="st ${stCls(planStatus(s))}">${esc(planStatus(s))}</span> · R:R ${s.rr != null ? '1:' + s.rr.toFixed(1) : '–'}${s.locked && s.lockedAt ? ' · 🔒 ' + hhmm(s.lockedAt) : ''}` : '–')}
+        ${row('PLAN', s ? `<span class="st ${stCls(planStatus(s))}">${esc(planStatus(s))}</span> · R:R ${s.rr != null ? '1:' + s.rr.toFixed(1) : '–'}${s.locked && s.lockedAt ? ' · 🔒 ' + hhmm(s.lockedAt) : ' · not locked'}` : '–')}
         ${row('RULE', esc(x.rule || '–'), (x.rule || '').startsWith('PICK') ? (isB ? 'up' : 'dn') : '')}
       </div>
       <canvas class="p-chart"></canvas>`;

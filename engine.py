@@ -224,23 +224,28 @@ def fixed_ladder(ctx: dict, closed: list[dict], r: Rules) -> list[tuple[float, s
 
 
 def plan_setup(ladder: list[tuple[float, str]], obs: list[dict], side: str, ltp: float,
-               r: Rules) -> tuple[Optional[dict], str]:
+               r: Rules, day_hi: Optional[float] = None,
+               day_lo: Optional[float] = None) -> tuple[Optional[dict], str]:
     """Trade plan on the fixed ladder. Returns (plan, reason-if-none).
 
     Stop and targets are ladder levels. Entry is the latest valid order block on the stock's side
     when one sits below price (above for bears), otherwise a thin band on the nearest ladder level.
+    Targets must lie beyond today's high (bulls) or low (bears): a level the price has already
+    reached today is not a fresh target.
     """
     if not ltp or not ladder:
         return None, "no levels yet"
     bull = side == "bull"
     if bull:
-        above = [lv for lv in ladder if lv[0] > ltp * 1.0005]
+        ahead = [lv for lv in ladder if lv[0] > ltp * 1.0005]
+        above = [lv for lv in ahead if day_hi is None or lv[0] > day_hi]
         below = [lv for lv in reversed(ladder) if lv[0] < ltp * 0.9995]
     else:
-        above = [lv for lv in reversed(ladder) if lv[0] < ltp * 0.9995]  # "ahead" = lower prices
+        ahead = [lv for lv in reversed(ladder) if lv[0] < ltp * 0.9995]  # "ahead" = lower prices
+        above = [lv for lv in ahead if day_lo is None or lv[0] < day_lo]
         below = [lv for lv in ladder if lv[0] > ltp * 1.0005]           # "behind" = higher prices
     if not above:
-        return None, "beyond ladder"
+        return None, "targets reached today" if ahead else "beyond ladder"
     mine = [o for o in obs if o["dir"] == side and o["valid"] and (o["hi"] <= ltp if bull else o["lo"] >= ltp)]
     ob = mine[-1] if mine else None
     gap = r.min_stop_pct
@@ -432,6 +437,9 @@ class Engine:
 
         A new plan is made when the stock changes side, on a new session, or at the first 5m close
         after the previous plan finished (stopped or T2 hit).
+
+        lock=False (market closed, or a stock outside the board) never creates a lock: it shows an
+        existing locked plan as-is, or else an unlocked plan from today's candles.
         """
         r, closed = self.r, x["_closed"]
         ladder = fixed_ladder(x["_ctx"], closed, r)
@@ -441,12 +449,16 @@ class Engine:
         if p and p["status"] in DONE and len(closed) > p["doneN"]:
             p = None
         if p is None:
-            p, why = plan_setup(ladder, x["_obs"], x["side"], x["ltp"], r)
+            highs = [b["h"] for b in x["_bars"]] + [x["ltp"]]
+            lows = [b["l"] for b in x["_bars"]] + [x["ltp"]]
+            p, why = plan_setup(ladder, x["_obs"], x["side"], x["ltp"], r, day_hi=max(highs), day_lo=min(lows))
             if p is None:
                 x["noset"] = why
                 return None
-            p.update(date=x["date"], lockedAt=now_ts, lockedN=len(closed), hi=x["ltp"], lo=x["ltp"], doneN=None)
+            p.update(date=x["date"], lockedAt=now_ts if lock else None, lockedN=len(closed),
+                     hi=x["ltp"], lo=x["ltp"], doneN=None)
             if not lock:
+                update_plan(p, closed, x["ltp"])  # OPEN or IN ZONE: targets lie beyond today's range
                 return {**p, "ladder": ladder, "locked": False}
             self._plans[x["s"]] = p
         elif lock and p["entry"] != "OB" and p["status"] == "OPEN":
@@ -465,7 +477,7 @@ class Engine:
                 p["riskPct"] = risk / p["z"] * 100.0
         if lock:
             update_plan(p, closed, x["ltp"])
-        return {**p, "ladder": ladder, "locked": lock}
+        return {**p, "ladder": ladder, "locked": True}
 
     # ------------------------------------------------------------ full pass
     def compute(self) -> dict:
@@ -492,10 +504,13 @@ class Engine:
                 x["cv"] = conviction(side_pct, x["er"], x["av"], x["bu"], x["side"])
         board_bull, board_bear = bull[:r.board_size], bear[:r.board_size]
         on_board = {x["s"] for x in board_bull + board_bear}
+        dates = [x["date"] for x in rows if x["date"]]
+        session_date = max(dates) if dates else now.date()
+        live = phase(now, session_date) == "LIVE"  # plans only lock during market hours
         for x in rows:
             x["setup"] = None
             if x["s"] in on_board:
-                x["setup"] = self._plan(x, now_ts)
+                x["setup"] = self._plan(x, now_ts, lock=live)
         rules = {**choose_picks(board_bull, r), **choose_picks(board_bear, r)}
         picks = {"bull": [x["s"] for x in board_bull if rules[x["s"]].startswith("PICK")],
                  "bear": [x["s"] for x in board_bear if rules[x["s"]].startswith("PICK")]}
@@ -538,8 +553,6 @@ class Engine:
             })
         real = sorted([s for s in sectors if not s["index"]], key=lambda s: s["sc"], reverse=True)
         sectors = real + [s for s in sectors if s["index"]]
-        dates = [x["date"] for x in rows if x["date"]]
-        session_date = max(dates) if dates else now.date()
         st = self.store.get_status()
         status = {
             "mode": st["mode"], "phase": phase(now, session_date), "now": now_ts,

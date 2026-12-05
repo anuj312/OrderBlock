@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine import (Rules, buildup, choose_picks, conviction, efficiency, fixed_ladder,  # noqa: E402
+from engine import (Engine, Rules, buildup, choose_picks, conviction, efficiency, fixed_ladder,  # noqa: E402
                     order_blocks, plan_setup, strength, update_plan, volume_profile, vwap_series)
 from kite_feed import nearest_futures, resolve_equities, rows_to_candles  # noqa: E402
 from market_time import IST, bucket_start, epoch, session_open  # noqa: E402
@@ -118,6 +118,34 @@ def test_plan_without_order_block_enters_on_nearest_level():
     assert s["labels"]["stop"] == "P" and s["stop"] == pytest.approx(P * (1 - R.stop_buffer))
     b, _ = plan_setup(fixed_ladder(CTX, RALLY, R), [], "bear", 99.2, R)
     assert b["t1"] < 99.2 < b["stop"] and b["labels"]["t1"] == "PDC"
+
+
+def test_targets_skip_levels_already_reached_today():
+    ladder = fixed_ladder(CTX, RALLY, R)
+    # RALLY's day high is 102.8: R1 (102.67) was already reached, so T1 moves to PDH
+    s, _ = plan_setup(ladder, [], "bull", 102.6, R, day_hi=102.8, day_lo=99.5)
+    assert s["t1"] == 104 and s["labels"]["t1"] == "PDH" and s["labels"]["t2"] == "R2"
+    # the GLENMARK case: every level ahead was already touched today -> no plan
+    s, why = plan_setup(ladder, [], "bull", 102.6, R, day_hi=109.0, day_lo=99.5)
+    assert s is None and why == "targets reached today"
+    b, _ = plan_setup(ladder, [], "bear", 99.2, R, day_hi=102.8, day_lo=98.9)
+    assert b["t1"] < 98.9 and b["labels"]["t1"] == "PDL"  # PDC (99) was already reached
+
+
+def _row(ltp=102.6):
+    return {"s": "X", "side": "bull", "ltp": ltp, "date": DAY, "_ctx": CTX, "_closed": RALLY,
+            "_bars": RALLY, "_obs": []}
+
+
+def test_plans_only_lock_during_market_hours():
+    eng = Engine(None, R)
+    closed = eng._plan(_row(), T0 + 9000, lock=False)          # market closed
+    assert closed["locked"] is False and closed["lockedAt"] is None and "X" not in eng._plans
+    assert closed["status"] in ("OPEN", "IN ZONE")
+    live = eng._plan(_row(), T0 + 3600, lock=True)              # during the session
+    assert live["locked"] is True and live["lockedAt"] == T0 + 3600 and "X" in eng._plans
+    after = eng._plan(_row(), T0 + 9000, lock=False)            # after the close: kept as locked
+    assert after["locked"] is True and after["lockedAt"] == T0 + 3600 and after["t1"] == live["t1"]
 
 
 def test_no_plan_beyond_the_ladder():
