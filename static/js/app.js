@@ -23,7 +23,7 @@
   let C = THEMES[theme()];
   const A = (rgb, a) => `rgba(${rgb},${a})`;
   const sideRgb = x => (x.side === 'bull' ? C.bullRgb : C.bearRgb);
-  const POLL_MS = 2000;
+  const POLL_MS = 5000; // matches the server's PUBLISH_SECONDS default
   const RM = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const SESSION_SEC = 22500; // 09:15 -> 15:30
   const S = { board: null, hist: null, histKey: null, by: {}, charts: {}, hlSector: null, pop: null, mobile: false };

@@ -35,7 +35,7 @@ class Config:
     board_size: int = _int("BOARD_SIZE", 20)
     picks: int = _int("PICKS", 3)
     sector_cap: int = _int("SECTOR_CAP", 2)
-    publish_seconds: float = _float("PUBLISH_SECONDS", 2.0)
+    publish_seconds: float = _float("PUBLISH_SECONDS", 5.0)
     history_rate: float = _float("HISTORY_RATE_PER_SEC", 2.5)
     demo_seconds_per_minute: float = _float("DEMO_SECONDS_PER_MINUTE", 2.0)
     demo_start_minute: int = _int("DEMO_START_MINUTE", 150)
