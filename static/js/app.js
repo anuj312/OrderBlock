@@ -24,6 +24,15 @@
   const A = (rgb, a) => `rgba(${rgb},${a})`;
   const sideRgb = x => (x.side === 'bull' ? C.bullRgb : C.bearRgb);
   const POLL_MS = 5000; // matches the server's PUBLISH_SECONDS default
+  // Plan status shown on tiles, cards and the popup. A plan still OPEN within 5 minutes
+  // (one candle) of being locked is shown as ZONE FORMED.
+  const ZONE_NEW_SEC = 300;
+  const ST_SHORT = { 'ZONE FORMED': 'ZONE', OPEN: 'OPEN', 'IN ZONE': 'IN', 'T1 HIT': 'T1', 'T2 HIT': 'T2', STOPPED: 'SL' };
+  function planStatus(s) {
+    if (!s) return null;
+    const st = s.status || 'OPEN', now = S.board && S.board.status.now;
+    return st === 'OPEN' && s.lockedAt && now && now - s.lockedAt < ZONE_NEW_SEC ? 'ZONE FORMED' : st;
+  }
   const RM = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const SESSION_SEC = 22500; // 09:15 -> 15:30
   const S = { board: null, hist: null, histKey: null, by: {}, charts: {}, hlSector: null, pop: null, mobile: false };
@@ -134,7 +143,7 @@
       `<div class="tcol ${c}" style="grid-template-rows:repeat(${ranks.length},1fr)">` +
       ranks.map(k => `<div class="tile empty" data-rank="${k}"><canvas class="vp"></canvas>
         <div class="t-row">${c === 'c1' ? '<span class="t-logo"></span>' : ''}<span class="sym">–</span><span class="rk">${String(k).padStart(2, '0')}</span></div>
-        <div class="t-chg"></div><div class="t-bu"></div><span class="dr"></span><div class="t-px"></div></div>`).join('') +
+        <div class="t-line"><div class="t-chg"></div><span class="st t-st" hidden></span></div><div class="t-bu"></div><span class="dr"></span><div class="t-px"></div></div>`).join('') +
       '</div>').join('');
     el.dataset.n = n;
   }
@@ -145,7 +154,7 @@
     const list = b.boards[sd], picks = new Set(b.picks[sd]), entered = new Set(b.entered);
     el.querySelectorAll('.tile').forEach(t => {
       const k = +t.dataset.rank, sym = list[k - 1], x = sym && S.by[sym];
-      if (!x) { t.className = 'tile empty'; t.removeAttribute('data-s'); return; }
+      if (!x) { t.className = 'tile empty'; t.removeAttribute('data-s'); $('.t-st', t).hidden = true; return; }
       if (t.dataset.s && t.dataset.s !== sym) { t.classList.remove('swap'); void t.offsetWidth; t.classList.add('swap'); }
       t.dataset.s = sym;
       t.classList.remove('empty');
@@ -164,8 +173,22 @@
       dr.textContent = x.dr ? (x.dr > 0 ? '▲' + x.dr : '▼' + -x.dr) : '';
       dr.className = 'dr ' + (x.dr > 0 ? 'up' : 'dn');
       $('.t-px', t).textContent = px(x.ltp);
+      renderTileStatus($('.t-st', t), sym, b.details[sym] && b.details[sym].setup, k);
       drawProfile($('canvas', t), b.details[sym], x);
     });
+  }
+  // Plan status pill on a tile. Shown only once a zone (plan) has formed for the stock.
+  // Ranks 8-20 have small tiles, so they get the short label.
+  function renderTileStatus(el, sym, s, rank) {
+    const st = planStatus(s);
+    if (!st) { el.hidden = true; el.removeAttribute('data-st'); return; }
+    el.hidden = false;
+    el.textContent = rank > 7 ? ST_SHORT[st] : st;
+    el.className = 'st t-st ' + stCls(st);
+    el.title = `${st} · entry ${s.entry} ${px(Math.min(...s.zone))}–${px(Math.max(...s.zone))} · stop ${px(s.stop)} · T1 ${px(s.t1)}` +
+      (s.t2 != null ? ` · T2 ${px(s.t2)}` : '');
+    if (el.dataset.st && el.dataset.st !== st) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
+    el.dataset.st = st;
   }
   function drawProfile(cv, det, x) {
     const { ctx, w, h } = fitCanvas(cv);
@@ -211,7 +234,7 @@
           <div class="cd-px">₹${px(x.ltp)} <span>${sgn(x.chgAbs)}</span><em>P${x.p.toFixed(1)}</em></div>
         </div>
         <div class="cd-r">
-          <div class="cd-tag"><span class="st ${stCls(s.status)}" title="Plan locked ${s.lockedAt ? hhmm(s.lockedAt) : ''}">${esc(s.status || 'OPEN')}</span>${x.bu ? `<b>${esc(x.bu)}</b>` : ''}OI ${pct(x.oiChg, 1)}</div>
+          <div class="cd-tag"><span class="st ${stCls(planStatus(s))}" title="Plan locked ${s.lockedAt ? hhmm(s.lockedAt) : ''}">${esc(planStatus(s))}</span>${x.bu ? `<b>${esc(x.bu)}</b>` : ''}OI ${pct(x.oiChg, 1)}</div>
           <canvas class="cd-mini"></canvas>
         </div>
         <div class="cd-lv">
@@ -226,7 +249,7 @@
       drawMini($('canvas', card), det, x);
     });
   }
-  const stCls = st => ({ 'T1 HIT': 'good', 'T2 HIT': 'good', STOPPED: 'bad', 'IN ZONE': 'zone' }[st] || '');
+  const stCls = st => ({ 'ZONE FORMED': 'new', 'T1 HIT': 'good', 'T2 HIT': 'good', STOPPED: 'bad', 'IN ZONE': 'zone' }[st] || '');
   function drawMini(cv, det, x) {
     const { ctx, w, h } = fitCanvas(cv);
     const sp = det.spark.filter(v => v != null), s = det.setup;
@@ -738,7 +761,7 @@
         ${row('ENTRY', s ? `${esc(s.entry)} ${px(Math.min(...s.zone))}–${px(Math.max(...s.zone))}` : '–')}
         ${row('Z / STOP', s ? `${px(s.z)} · <span class="hl">${px(s.stop)} ${esc(L.stop)}</span>` : '–')}
         ${row('T1 / T2', s ? `${px(s.t1)} ${esc(L.t1)} · ${px(s.t2)} ${esc(L.t2)}` : '–')}
-        ${row('PLAN', s ? `<span class="st ${stCls(s.status)}">${esc(s.status)}</span> · R:R ${s.rr != null ? '1:' + s.rr.toFixed(1) : '–'}${s.locked && s.lockedAt ? ' · 🔒 ' + hhmm(s.lockedAt) : ''}` : '–')}
+        ${row('PLAN', s ? `<span class="st ${stCls(planStatus(s))}">${esc(planStatus(s))}</span> · R:R ${s.rr != null ? '1:' + s.rr.toFixed(1) : '–'}${s.locked && s.lockedAt ? ' · 🔒 ' + hhmm(s.lockedAt) : ''}` : '–')}
         ${row('RULE', esc(x.rule || '–'), (x.rule || '').startsWith('PICK') ? (isB ? 'up' : 'dn') : '')}
       </div>
       <canvas class="p-chart"></canvas>`;
