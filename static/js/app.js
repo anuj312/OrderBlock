@@ -15,8 +15,8 @@
       bull: '#0a9e58', bear: '#de2848', amber: '#c97a00', yellow: '#b88600', blue: '#2a62e6',
       text: '#1d2a25', muted: '#64746d', strong: '#0b1512', grid: 'rgba(20,60,45,0.09)',
       bullRgb: '10,158,88', bearRgb: '222,40,72', ink: '15,30,25', shade: '255,255,255',
-      plot: '#ffffff', glow: 0.25, sweep: '10,158,88', dot: null,
-      candleUp: '#0a9e58', candleUp2: '#0a9e58', candleDn: '#de2848', dim: 0.3, vp: 0.34,
+      plot: '#ffffff', glow: 0.2, sweep: '10,158,88', dot: null,
+      candleUp: '#0a9e58', candleUp2: '#0a9e58', candleDn: '#de2848', dim: 0.2, vp: 0.34,
     },
   };
   const theme = () => (document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark');
@@ -200,8 +200,7 @@
       }
       const s = det.setup, L = s.labels, isB = sd === 'bull';
       card.className = 'card'; card.dataset.s = sym;
-      const name = { stop: isB ? 'SUPPORT 1' : 'RESISTANCE 1', t1: isB ? 'RESISTANCE 1' : 'SUPPORT 1', t2: isB ? 'RESISTANCE 2' : 'SUPPORT 2' };
-      const span = Math.abs(s.t2 - s.stop) || 1;
+      const goal = s.t2 ?? s.t1, span = Math.abs(goal - s.stop) || 1;
       const pos = Math.max(0, Math.min(100, (isB ? (x.ltp - s.stop) : (s.stop - x.ltp)) / span * 100));
       card.innerHTML = `
         <div class="cd-l">
@@ -212,21 +211,22 @@
           <div class="cd-px">₹${px(x.ltp)} <span>${sgn(x.chgAbs)}</span><em>P${x.p.toFixed(1)}</em></div>
         </div>
         <div class="cd-r">
-          <div class="cd-tag">${x.bu ? `<b>${esc(x.bu)}</b>` : ''}OI ${pct(x.oiChg, 1)} · Δ ${big(x.oiAbs)}</div>
+          <div class="cd-tag"><span class="st ${stCls(s.status)}" title="Plan locked ${s.lockedAt ? hhmm(s.lockedAt) : ''}">${esc(s.status || 'OPEN')}</span>${x.bu ? `<b>${esc(x.bu)}</b>` : ''}OI ${pct(x.oiChg, 1)}</div>
           <canvas class="cd-mini"></canvas>
         </div>
         <div class="cd-lv">
-          <div><small>${name.stop}</small><b class="stop">${px(s.stop)}</b></div>
-          <div><small>ZONE</small><b>${px(s.zone[0])}–${px(s.zone[1])}</b></div>
-          <div><small>${name.t1}${s.proj[0] ? '*' : ''}</small><b>${px(s.t1)}</b></div>
-          <div><small>${name.t2}${s.proj[1] ? '*' : ''}</small><b>${px(s.t2)}</b></div>
+          <div><small>STOP · ${esc(L.stop)}</small><b class="stop">${px(s.stop)}</b></div>
+          <div><small>ENTRY · ${esc(s.entry)}</small><b>${px(Math.min(...s.zone))}–${px(Math.max(...s.zone))}</b></div>
+          <div><small>T1 · ${esc(L.t1)}</small><b>${px(s.t1)}</b></div>
+          <div><small>T2 · ${esc(L.t2)}</small><b>${px(s.t2)}</b></div>
           <div><small>RISK</small><b>${s.riskPct == null ? '–' : s.riskPct.toFixed(2) + '%'}</b></div>
           <div><small>R:R</small><b>${s.rr == null ? '–' : '1:' + s.rr.toFixed(1)}</b></div>
         </div>
-        <div class="cd-bar" title="Price between ${L.stop} and ${L.t2}"><i style="left:${pos}%"></i></div>`;
+        <div class="cd-bar" title="Price between the stop (${esc(L.stop)}) and the last target (${esc(s.t2 != null ? L.t2 : L.t1)})"><i style="left:${pos}%"></i></div>`;
       drawMini($('canvas', card), det, x);
     });
   }
+  const stCls = st => ({ 'T1 HIT': 'good', 'T2 HIT': 'good', STOPPED: 'bad', 'IN ZONE': 'zone' }[st] || '');
   function drawMini(cv, det, x) {
     const { ctx, w, h } = fitCanvas(cv);
     const sp = det.spark.filter(v => v != null), s = det.setup;
@@ -248,7 +248,7 @@
     ctx.fillStyle = grad; ctx.fill();
     ctx.beginPath(); sp.forEach((v, i) => (i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v))));
     ctx.strokeStyle = col; ctx.lineWidth = 1.4; ctx.shadowColor = col; ctx.shadowBlur = 6 * C.glow; ctx.stroke(); ctx.shadowBlur = 0;
-    const lines = [[s.stop, C.yellow, s.labels.stop], [s.t1, A(C.ink, 0.8), s.labels.t1], [s.t2, A(C.ink, 0.8), s.labels.t2]];
+    const lines = [[s.stop, C.yellow, 'STOP'], [s.t1, A(C.ink, 0.8), 'T1'], [s.t2, A(C.ink, 0.8), 'T2']];
     ctx.font = '600 8px JetBrains Mono, monospace'; ctx.textAlign = 'right';
     const used = [];
     for (const [v, c, l] of lines) {
@@ -353,11 +353,16 @@
       }
       const SP = sp[KN] || 1, SN = sn[KN] || 1, KC = 0.35, GN = Math.asinh(1.12 / KC), pad = 4;
       const shape = u => Math.min(1, Math.asinh(Math.max(0, u) / KC) / GN); // spreads small moves out
-      const env = (s, S) => Math.pow(Math.max(0, Math.min(1, s / S)), 0.8);   // fan opening at a step
+      // Fan opening at step k: how far the market has spread so far, times a time ramp, so the fan
+      // starts as a thin wedge at the open and keeps widening into the late morning.
+      const envK = (k, up) => {
+        const s = up ? sp[k] : sn[k], S = up ? SP : SN, tf = (k + 1) / (KN + 1);
+        return Math.max(0, Math.min(1, s / S)) * Math.pow(Math.min(1, tf / 0.6), 0.7);
+      };
       const yAt = (v, k) => {
         k = Math.max(0, Math.min(KN, k));
-        if (v >= 0) { const s = sp[k]; return s ? yz - env(s, SP) * shape(v / s) * (yz - g.y0 - pad) : yz; }
-        const s = sn[k]; return s ? yz + env(s, SN) * shape(-v / s) * (g.y1 - yz - pad) : yz;
+        if (v >= 0) { const s = sp[k]; return s ? yz - envK(k, true) * shape(v / s) * (yz - g.y0 - pad) : yz; }
+        const s = sn[k]; return s ? yz + envK(k, false) * shape(-v / s) * (g.y1 - yz - pad) : yz;
       };
       const yv = v => yAt(v, KN);
       this.yv = yv;
@@ -418,19 +423,19 @@
         const out = [[X(b.t0), yz]];
         for (let k = 0; k <= KN; k++) {
           const t = k >= KN ? now : b.t0 + (k + 1) * 300;
-          out.push([X(t), sgn > 0 ? yz - env(sp[k], SP) * (yz - g.y0 - pad) : yz + env(sn[k], SN) * (g.y1 - yz - pad)]);
+          out.push([X(t), sgn > 0 ? yz - envK(k, true) * (yz - g.y0 - pad) : yz + envK(k, false) * (g.y1 - yz - pad)]);
         }
         return out;
       };
       for (const sgn of [1, -1]) {
         const pts = envPts(sgn), rgb = sgn > 0 ? C.bullRgb : C.bearRgb;
         const gr = o.createLinearGradient(0, sgn > 0 ? g.y0 : g.y1, 0, yz);
-        gr.addColorStop(0, A(rgb, light ? 0.10 : 0.07)); gr.addColorStop(1, A(rgb, light ? 0.02 : 0.01));
+        gr.addColorStop(0, A(rgb, light ? 0.075 : 0.07)); gr.addColorStop(1, A(rgb, light ? 0.015 : 0.01));
         o.beginPath(); o.moveTo(pts[0][0], pts[0][1]);
         pts.forEach(p => o.lineTo(p[0], p[1]));
         o.lineTo(pts[pts.length - 1][0], yz); o.closePath();
         o.fillStyle = gr; o.fill();
-        o.strokeStyle = A(rgb, light ? 0.35 : 0.3); o.lineWidth = 1; o.setLineDash([3, 3]);
+        o.strokeStyle = A(rgb, light ? 0.22 : 0.3); o.lineWidth = 1; o.setLineDash([3, 3]);
         o.beginPath(); pts.forEach((p, i) => (i ? o.lineTo(p[0], p[1]) : o.moveTo(p[0], p[1]))); o.stroke(); o.setLineDash([]);
       }
       const trace = (pts, endY) => {
@@ -455,7 +460,7 @@
       for (const x of b.stocks) {
         if (boardSet.has(x.s) || inHl(x)) continue;
         o.strokeStyle = A(sideRgb(x), hl ? 0.03 : (light ? C.dim : 0.12));
-        o.lineWidth = light ? 0.85 : 0.95; trace(pathOf(x), rowY(rankIdx.get(x.s)));
+        o.lineWidth = light ? 0.65 : 0.95; trace(pathOf(x), rowY(rankIdx.get(x.s)));
       }
       o.globalCompositeOperation = 'source-over';
       const front = b.stocks.filter(x => boardSet.has(x.s) || inHl(x));
@@ -468,11 +473,11 @@
         o.globalAlpha = hl && !inHl(x) ? 0.25 : 1;
         // soft halo, then the crisp line
         if (pk || !light) {
-          o.strokeStyle = A(isHl ? C.ink : sideRgb(x), pk ? (light ? 0.18 : 0.22) : 0.12);
-          o.lineWidth = pk ? 6 : 4; trace(pts, endY);
+          o.strokeStyle = A(isHl ? C.ink : sideRgb(x), pk ? (light ? 0.1 : 0.22) : 0.12);
+          o.lineWidth = pk ? 5 : 4; trace(pts, endY);
         }
-        o.strokeStyle = isHl ? A(C.ink, 0.8) : (light && !pk ? A(sideRgb(x), 0.7) : side(x));
-        o.lineWidth = pk ? 2.1 : (light ? 1.15 : 1.25); o.shadowColor = side(x); o.shadowBlur = (pk ? 10 : 4) * C.glow;
+        o.strokeStyle = isHl ? A(C.ink, 0.8) : (light ? A(sideRgb(x), pk ? 0.9 : 0.4) : side(x));
+        o.lineWidth = pk ? (light ? 1.5 : 2.1) : (light ? 0.8 : 1.25); o.shadowColor = side(x); o.shadowBlur = (pk ? 10 : 4) * C.glow;
         trace(pts, endY); o.shadowBlur = 0;
         if ((pk || topSet.has(x.s)) && !hl) { // light streaks travel along the leaders' paths
           const path = [...pts, [(pts[pts.length - 1][0] + g.colX) / 2, (pts[pts.length - 1][1] + endY) / 2], [g.colX - 2, endY]];
@@ -718,7 +723,7 @@
     const p = S.pop; if (!p) return;
     const x = S.by[d.stock.s] || d.stock, s = d.setup, el = $('#pop'), isB = x.side === 'bull';
     el.className = 'pop ' + x.side + (p.pinned ? ' pinned' : '');
-    const L = s ? s.labels : { stop: isB ? 'S1' : 'R1', t1: isB ? 'R1' : 'S1', t2: isB ? 'R2' : 'S2' };
+    const L = s ? s.labels : { stop: '–', t1: '–', t2: '–' };
     const row = (k, v, cls = '') => `<div><small>${k}</small><span class="${cls}">${v}</span></div>`;
     el.innerHTML = `<button class="p-close" aria-label="Close">×</button>
       <div class="p-head"><span class="mono-logo" style="background:linear-gradient(135deg,hsl(${hue(x.s)} 70% 50%),hsl(${hue(x.s)} 70% 30%))">${esc(initials(x.s))}</span>
@@ -730,10 +735,10 @@
         ${row('OI', `${pct(x.oiChg, 1)} · ${esc(x.bu || '–')}`)}
         ${row('ΔOI', `${big(x.oiAbs)} · ${x.av == null ? '–' : x.av ? '▲ above VWAP' : '▼ below VWAP'}`)}
         ${row('VWAP', px(x.vw))}
-        ${row('OB', s ? `${px(s.ob.lo)}–${px(s.ob.hi)}` : '–')}
-        ${row(`Z/${L.stop}`, s ? `${px(s.z)} · <span class="hl">${px(s.stop)}</span>` : '–')}
-        ${row(`${L.t1}/${L.t2}`, s ? `${px(s.t1)} · ${px(s.t2)}` : '–')}
-        ${row('R:R', s && s.rr != null ? '1:' + s.rr.toFixed(1) : '–')}
+        ${row('ENTRY', s ? `${esc(s.entry)} ${px(Math.min(...s.zone))}–${px(Math.max(...s.zone))}` : '–')}
+        ${row('Z / STOP', s ? `${px(s.z)} · <span class="hl">${px(s.stop)} ${esc(L.stop)}</span>` : '–')}
+        ${row('T1 / T2', s ? `${px(s.t1)} ${esc(L.t1)} · ${px(s.t2)} ${esc(L.t2)}` : '–')}
+        ${row('PLAN', s ? `<span class="st ${stCls(s.status)}">${esc(s.status)}</span> · R:R ${s.rr != null ? '1:' + s.rr.toFixed(1) : '–'}${s.locked && s.lockedAt ? ' · 🔒 ' + hhmm(s.lockedAt) : ''}` : '–')}
         ${row('RULE', esc(x.rule || '–'), (x.rule || '').startsWith('PICK') ? (isB ? 'up' : 'dn') : '')}
       </div>
       <canvas class="p-chart"></canvas>`;
@@ -767,13 +772,13 @@
     ctx.clearRect(0, 0, w, h);
     const cs = d.candles, n = cs.length, s = d.setup;
     if (!n) { ctx.fillStyle = C.muted; ctx.fillText('No candles yet', 10, 20); return; }
-    const padL = 6, padR = 86, padT = 12, padB = 20;
+    const padL = 6, padR = 118, padT = 12, padB = 20;
     const slots = Math.max(n + 3, 20);
     const cw = (w - padL - padR) / slots;
     const idx = t => Math.round((t - cs[0][0]) / 300);
     const Xi = i => padL + (i + 0.5) * cw;
     let lo = Math.min(...cs.map(c => c[3])), hi = Math.max(...cs.map(c => c[2]));
-    const lv = s ? [s.stop, s.t1, s.t2, ...s.extras].filter(v => v != null) : [];
+    const lv = s ? [s.stop, s.t1, s.t2].filter(v => v != null) : [];
     const span0 = hi - lo || hi * 0.01;
     for (const v of lv) { if (v < lo && lo - v < span0 * 0.8) lo = v; if (v > hi && v - hi < span0 * 0.8) hi = v; }
     const pad = (hi - lo) * 0.05; lo -= pad; hi += pad;
@@ -808,17 +813,32 @@
     grad.addColorStop(0, A(sideRgb(x), 0.28)); grad.addColorStop(1, A(sideRgb(x), 0));
     ctx.beginPath(); ctx.moveTo(Xi(0), h - padB); cs.forEach((c, i) => ctx.lineTo(Xi(i), Y(c[4]))); ctx.lineTo(Xi(n - 1), h - padB); ctx.closePath();
     ctx.fillStyle = grad; ctx.fill();
-    // current block + zone band
+    // fixed daily ladder: every level, all day (the plan's levels are drawn stronger below)
+    const used = new Set(s ? [s.labels.stop, s.labels.t1, s.labels.t2] : []); // plan levels get their own tag
+    const ladderTags = [];
+    if (s && s.ladder) {
+      ctx.font = '600 8.5px JetBrains Mono, monospace'; ctx.textAlign = 'left';
+      for (const [v, name] of s.ladder) {
+        if (v < lo || v > hi) continue;
+        const y = Math.round(Y(v)) + 0.5;
+        ctx.strokeStyle = A(C.ink, 0.16); ctx.lineWidth = 1; ctx.setLineDash([1, 3]);
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(R, y); ctx.stroke(); ctx.setLineDash([]);
+        ladderTags.push({ y, name, v });
+      }
+    }
+    // entry zone (order block or ladder band), from the lock time (or block) to now
+    const fx = s ? Xi(Math.max(0, s.ob ? idx(s.ob.t0) : (s.lockedAt ? idx(s.lockedAt) : n - 6))) - cw / 2 : padL;
     if (s) {
-      const i0 = idx(cur.t0), xa = Xi(i0) - cw / 2;
       const srgb = s.dir === 'bull' ? C.bullRgb : C.bearRgb;
-      ctx.fillStyle = A(srgb, 0.30);
-      ctx.strokeStyle = col; ctx.lineWidth = 1;
-      ctx.fillRect(xa, Y(cur.hi), Xi(idx(cur.t1)) + cw / 2 - xa, Math.max(1.5, Y(cur.lo) - Y(cur.hi)));
-      ctx.strokeRect(xa + 0.5, Y(cur.hi) + 0.5, Xi(idx(cur.t1)) + cw / 2 - xa - 1, Math.max(1.5, Y(cur.lo) - Y(cur.hi)) - 1);
+      if (cur) {
+        ctx.fillStyle = A(srgb, 0.30); ctx.strokeStyle = col; ctx.lineWidth = 1;
+        const xb = Xi(idx(cur.t1)) + cw / 2;
+        ctx.fillRect(fx, Y(cur.hi), xb - fx, Math.max(1.5, Y(cur.lo) - Y(cur.hi)));
+        ctx.strokeRect(fx + 0.5, Y(cur.hi) + 0.5, xb - fx - 1, Math.max(1.5, Y(cur.lo) - Y(cur.hi)) - 1);
+      }
       ctx.fillStyle = A(srgb, 0.16);
       const zt = Y(Math.max(...s.zone)), zb = Y(Math.min(...s.zone));
-      ctx.fillRect(xa, Math.min(zt, Y(cur.hi)), R - xa, Math.max(zb, Y(cur.lo)) - Math.min(zt, Y(cur.hi)));
+      ctx.fillRect(fx, zt, R - fx, Math.max(2, zb - zt));
     }
     // VWAP
     ctx.strokeStyle = C.blue; ctx.lineWidth = 1.2; ctx.setLineDash([4, 3]); ctx.beginPath();
@@ -845,12 +865,15 @@
       labels.push({ y, color, text });
     };
     if (s) {
-      const fx = Xi(idx(cur.t0)) - cw / 2;
-      s.extras.forEach((v, i) => level(v, C.amber, `${s.labels.extras[i]} ${px(v)}`, [2, 3], padL));
-      level(s.t2, A(C.ink, 0.85), `${s.labels.t2} ${px(s.t2)}`, s.proj[1] ? [5, 3] : null, fx);
-      level(s.t1, A(C.ink, 0.85), `${s.labels.t1} ${px(s.t1)}`, s.proj[0] ? [5, 3] : null, fx);
+      // other ladder levels: small grey tags; plan levels: bold coloured tags
+      for (const t of ladderTags) {
+        if (used.has(t.name)) continue;
+        labels.push({ y: t.y, color: A(C.ink, 0.5), text: `${t.name} ${px(t.v)}` });
+      }
+      level(s.t2, A(C.ink, 0.85), `T2 ${s.labels.t2} ${px(s.t2)}`, null, fx);
+      level(s.t1, A(C.ink, 0.85), `T1 ${s.labels.t1} ${px(s.t1)}`, null, fx);
       level(s.z, col, `Z ${px(s.z)}`, null, fx);
-      level(s.stop, C.yellow, `${s.labels.stop} ${px(s.stop)}`, null, fx);
+      level(s.stop, C.yellow, `STOP ${s.labels.stop} ${px(s.stop)}`, null, fx);
     }
     labels.sort((a, b) => a.y - b.y);
     for (let i = 1; i < labels.length; i++) labels[i].ly = Math.max(labels[i].y, (labels[i - 1].ly ?? labels[i - 1].y) + 13);

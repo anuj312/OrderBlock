@@ -6,8 +6,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine import (Rules, buildup, choose_picks, conviction, efficiency, order_blocks,  # noqa: E402
-                    strength, trade_setup, volume_profile, vwap_series)
+from engine import (Rules, buildup, choose_picks, conviction, efficiency, fixed_ladder,  # noqa: E402
+                    order_blocks, plan_setup, strength, update_plan, volume_profile, vwap_series)
 from kite_feed import nearest_futures, resolve_equities, rows_to_candles  # noqa: E402
 from market_time import IST, bucket_start, epoch, session_open  # noqa: E402
 from sectors import NIFTY50, SECTOR_OF  # noqa: E402
@@ -76,16 +76,67 @@ def test_no_block_without_displacement():
     assert not [o for o in order_blocks(weak, R) if o["dir"] == "bull"]
 
 
-def test_trade_setup_levels_and_rr():
-    obs = order_blocks(RALLY, R)
-    ctx = {"adr_pct": 2.0, "prev_close": 99.0, "prev_high": 104.0, "prev_low": 98.0}
-    s = trade_setup(RALLY, obs, "bull", 102.6, ctx, 100.0, R)
-    assert s["zone"][0] == 100.6                       # zone starts at the block top
-    assert s["z"] == pytest.approx(sum(s["zone"]) / 2)  # Z = middle of the zone
-    assert s["stop"] == pytest.approx(99.8 * (1 - R.stop_buffer))
-    assert s["t1"] > 102.6 and s["t2"] >= s["t1"]
+CTX = {"adr_pct": 2.0, "prev_close": 99.0, "prev_high": 104.0, "prev_low": 98.0}
+P = (104 + 98 + 99) / 3
+
+
+def test_fixed_ladder_pivots_cpr_and_opening_range():
+    lv = dict((n, p) for p, n in fixed_ladder(CTX, RALLY, R))
+    assert lv["PDH"] == 104 and lv["PDL"] == 98 and lv["PDC"] == 99
+    assert lv["P"] == pytest.approx(P)
+    assert lv["TC"] == pytest.approx(101.0) and lv["BC"] == pytest.approx(2 * P - 101.0)  # CPR, TC above BC
+    assert lv["R1"] == pytest.approx(2 * P - 98) and lv["S1"] == pytest.approx(2 * P - 104)
+    assert lv["R2"] == pytest.approx(P + 6) and lv["S3"] == pytest.approx(98 - 2 * (104 - P))
+    assert lv["ORH"] == 101.2 and lv["ORL"] == 99.5          # first three 5m bars
+    assert "ORH" not in dict((n, p) for p, n in fixed_ladder(CTX, RALLY[:2], R))  # range not finished
+    prices = [p for p, _ in fixed_ladder(CTX, RALLY, R)]
+    assert prices == sorted(prices)
+
+
+def test_ladder_folds_levels_that_are_too_close():
+    names = [n for _, n in fixed_ladder({"prev_high": 101, "prev_low": 99, "prev_close": 100}, [], R)]
+    assert any(set(n.split("/")) == {"P", "TC", "BC", "PDC"} for n in names)  # flat CPR, close at midpoint
+    assert any(set(n.split("/")) == {"PDH", "R1"} for n in names)
+
+
+def test_plan_uses_order_block_entry_and_ladder_stop_targets():
+    s, why = plan_setup(fixed_ladder(CTX, RALLY, R), order_blocks(RALLY, R), "bull", 102.6, R)
+    assert s and why == ""
+    assert s["entry"] == "OB" and s["zone"] == [99.8, 100.6]
+    assert s["z"] == pytest.approx(100.2)
+    # BC (99.67) is only 0.13% under the block, so the stop moves to the next level: ORL 99.5
+    assert s["stop"] == pytest.approx(99.5 * (1 - R.stop_buffer)) and s["labels"]["stop"] == "ORL"
+    assert s["t1"] == pytest.approx(2 * P - 98) and s["labels"]["t1"] == "R1"
+    assert s["t2"] == 104 and s["labels"]["t2"] == "PDH"
     assert s["rr"] == pytest.approx((s["t2"] - s["z"]) / (s["z"] - s["stop"]))
-    assert s["labels"]["stop"] == "S1"
+
+
+def test_plan_without_order_block_enters_on_nearest_level():
+    s, _ = plan_setup(fixed_ladder(CTX, RALLY, R), [], "bull", 102.6, R)
+    assert s["entry"] == "ORH" and s["zone"][0] == 101.2 and s["ob"] is None
+    # TC (101.0) is only 0.2% under ORH, so the stop is the next level: P
+    assert s["labels"]["stop"] == "P" and s["stop"] == pytest.approx(P * (1 - R.stop_buffer))
+    b, _ = plan_setup(fixed_ladder(CTX, RALLY, R), [], "bear", 99.2, R)
+    assert b["t1"] < 99.2 < b["stop"] and b["labels"]["t1"] == "PDC"
+
+
+def test_no_plan_beyond_the_ladder():
+    s, why = plan_setup(fixed_ladder(CTX, RALLY, R), [], "bull", 120.0, R)
+    assert s is None and why == "beyond ladder"
+
+
+def test_locked_plan_levels_never_move_and_status_is_sticky():
+    s, _ = plan_setup(fixed_ladder(CTX, RALLY, R), [], "bull", 102.6, R)
+    s.update(lockedN=len(RALLY), hi=102.6, lo=102.6, doneN=None)
+    levels = (s["stop"], s["t1"], s["t2"], tuple(s["zone"]))
+    nxt = lambda c, h, l, i: {"t": T0 + i * 300, "o": c, "h": h, "l": l, "c": c, "v": 1}  # noqa: E731
+    closed = RALLY + [nxt(102.9, 103.0, 102.5, 7)]
+    assert update_plan(s, closed, 102.9)["status"] == "T1 HIT"
+    closed += [nxt(102.0, 102.4, 101.9, 8)]
+    assert update_plan(s, closed, 102.0)["status"] == "T1 HIT"   # pullback keeps T1 HIT
+    closed += [nxt(100.0, 101.9, 99.9, 9)]                        # closes below the P stop
+    assert update_plan(s, closed, 100.0)["status"] == "STOPPED" and s["doneN"] == len(closed)
+    assert (s["stop"], s["t1"], s["t2"], tuple(s["zone"])) == levels
 
 
 def test_picks_respect_sector_cap_event_risk_and_setup():
@@ -95,7 +146,7 @@ def test_picks_respect_sector_cap_event_risk_and_setup():
         {"s": "B", "sec": "BANK", "side": "bull", "ev": False, "setup": setup},
         {"s": "C", "sec": "BANK", "side": "bull", "ev": False, "setup": setup},  # 3rd bank -> cap
         {"s": "D", "sec": "IT", "side": "bull", "ev": True, "setup": setup},     # event risk
-        {"s": "E", "sec": "IT", "side": "bull", "ev": False, "setup": None},     # no setup
+        {"s": "E", "sec": "IT", "side": "bull", "ev": False, "setup": None, "noset": "beyond ladder"},
         {"s": "F", "sec": "AUTO", "side": "bull", "ev": False, "setup": setup},
         {"s": "G", "sec": "AUTO", "side": "bull", "ev": False, "setup": setup},
     ]
@@ -103,7 +154,7 @@ def test_picks_respect_sector_cap_event_risk_and_setup():
     assert [s for s, r in rules.items() if r.startswith("PICK")] == ["A", "B", "F"]
     assert rules["C"].endswith("sector cap")
     assert rules["D"].endswith("event risk")
-    assert rules["E"].endswith("no setup")
+    assert rules["E"].endswith("beyond ladder")
     assert rules["G"].endswith("outside top 3")
 
 

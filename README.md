@@ -37,7 +37,7 @@ day only reloads intraday candles (~1.5 min). Outside market hours it shows the 
 | Side | Positive strength = bullish, negative = bearish. Percentile `p` is against the whole board |
 | Board | Top 20 per side (`BOARD_SIZE`), tiles in columns of 3 / 4 / 5 / 8 from the cards outward |
 | Order block | Close beyond a swing high/low or the first 15-min range (break of structure). The move must leave a fair value gap or close beyond the block by ≥ 1 average candle. Block = last opposite-colour candle before the move. Invalid after any 5m close through its far side |
-| Levels | Zone = block edge → price; **Z** = middle of zone; stop = 0.06% beyond the block; targets = unbroken swing highs/lows, day high/low, previous-day high/low, opposing blocks (projected from ADR if none; marked `*`); amber extras = older blocks, swing points, day open, unfilled gap |
+| Levels | Fixed daily ladder: PDH/PDL/PDC, floor pivots P/R1-R3/S1-S3, CPR (TC/BC) and the 15-minute opening range (ORH/ORL); levels closer than 0.15% are folded into one. A plan locks once per stock: entry = latest valid order block when one exists (else a 0.2% band on the nearest level), stop = next ladder level at least 0.3% beyond the entry (+0.06% buffer), T1/T2 = next two levels ahead. Only the status moves: OPEN, IN ZONE, T1 HIT, T2 HIT, STOPPED (a closed 5m bar beyond the stop). A new plan starts after a stop or T2, or if the stock changes side. Past R3/S3 = `beyond ladder`, not picked |
 | R:R | `(T2 − Z) / (Z − stop)` |
 | Picks | Top 3 per side (`PICKS`) after: max 2 per sector (`SECTOR_CAP`), no event risk (fall ≥ 2.5 ADR), must have a valid setup |
 | Build-up | Price vs today's open × OI vs previous session: long build-up / short build-up / short covering / long unwinding |

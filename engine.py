@@ -28,7 +28,9 @@ class Rules:
     swing_k: int = 2            # fractal width for swing highs/lows
     ob_lookback: int = 12       # bars searched back for the last opposite candle
     avg_bars: int = 12          # bars in the "average candle" for displacement
-    level_gap: float = 0.001    # merge liquidity levels closer than 0.1%
+    ladder_gap: float = 0.0015  # fold ladder levels closer than 0.15%
+    zone_pct: float = 0.002     # entry band on a ladder level (no order block)
+    min_stop_pct: float = 0.003 # a stop level must be at least 0.3% beyond the entry
     fallback_adr: float = 2.0   # ADR% used until daily history loads
 
 
@@ -186,107 +188,124 @@ def order_blocks(bars: list[dict], r: Rules) -> list[dict]:
     return obs
 
 
-def _unbroken(bars: list[dict], idx: list[int], key: str, above: bool) -> list[float]:
-    out = []
-    for j in idx:
-        p = bars[j][key]
-        later = bars[j + 1:]
-        if not any((b["c"] > p) if above else (b["c"] < p) for b in later):
-            out.append(p)
-    return out
-
-
-def _merge(levels: list[tuple[float, bool]], gap: float, ascending: bool) -> list[tuple[float, bool]]:
-    out: list[tuple[float, bool]] = []
-    for p, proj in sorted(levels, key=lambda x: x[0], reverse=not ascending):
+def _merge_named(levels: list[tuple[float, str]], gap: float) -> list[tuple[float, str]]:
+    """Sort ascending and fold levels closer than `gap` into one ("PDH/R1")."""
+    out: list[tuple[float, str]] = []
+    for p, name in sorted(levels):
         if out and abs(p - out[-1][0]) / out[-1][0] < gap:
+            out[-1] = (out[-1][0], out[-1][1] + "/" + name)
             continue
-        out.append((p, proj))
+        out.append((p, name))
     return out
 
 
-def trade_setup(bars: list[dict], obs: list[dict], side: str, ltp: float, ctx: dict,
-                day_open: float, r: Rules) -> Optional[dict]:
-    """Z / stop / targets around the latest valid block on the stock's side."""
+def fixed_ladder(ctx: dict, closed: list[dict], r: Rules) -> list[tuple[float, str]]:
+    """Levels that do not move during the session, ascending.
+
+    From the previous day's high/low/close: PDH, PDL, PDC, floor pivots (P, R1-R3, S1-S3) and the
+    central pivot range (TC/BC). From today: the 15-minute opening range (ORH/ORL), once the first
+    three 5-minute bars have closed.
+    """
+    out: list[tuple[float, str]] = []
+    H, L, C = ctx.get("prev_high"), ctx.get("prev_low"), ctx.get("prev_close")
+    if H and L and C and H >= L:
+        P = (H + L + C) / 3
+        bc = (H + L) / 2
+        tc = 2 * P - bc
+        rng = H - L
+        out += [(H, "PDH"), (L, "PDL"), (C, "PDC"), (P, "P"), (max(tc, bc), "TC"), (min(tc, bc), "BC"),
+                (2 * P - L, "R1"), (2 * P - H, "S1"), (P + rng, "R2"), (P - rng, "S2"),
+                (H + 2 * (P - L), "R3"), (L - 2 * (H - P), "S3")]
+    if closed:
+        first = [b for b in closed if b["t"] < closed[0]["t"] + 900]
+        if len(first) == 3:
+            out += [(max(b["h"] for b in first), "ORH"), (min(b["l"] for b in first), "ORL")]
+    return _merge_named([(p, n) for p, n in out if p and p > 0], r.ladder_gap)
+
+
+def plan_setup(ladder: list[tuple[float, str]], obs: list[dict], side: str, ltp: float,
+               r: Rules) -> tuple[Optional[dict], str]:
+    """Trade plan on the fixed ladder. Returns (plan, reason-if-none).
+
+    Stop and targets are ladder levels. Entry is the latest valid order block on the stock's side
+    when one sits below price (above for bears), otherwise a thin band on the nearest ladder level.
+    """
+    if not ltp or not ladder:
+        return None, "no levels yet"
     bull = side == "bull"
-    mine = [o for o in obs if o["dir"] == side and o["valid"]]
-    if not mine or not bars or not ltp:
-        return None
-    ob = mine[-1]
-    last = bars[-1]
-    adr_abs = ctx["adr_pct"] / 100.0 * ltp
-    sh, sl = swings(bars, r.swing_k)
-    day_hi = max(max(b["h"] for b in bars), ltp)
-    day_lo = min(min(b["l"] for b in bars), ltp)
     if bull:
-        z_hi = max(ob["hi"], min(ltp, last["l"]))
-        zone = (ob["hi"], z_hi)
-        z = (zone[0] + zone[1]) / 2
-        stop = ob["lo"] * (1 - r.stop_buffer)
-        floor = ltp * (1 + 0.0005)
-        cand = [(p, False) for p in _unbroken(bars, sh, "h", True) if p > floor]
-        if day_hi > floor:
-            cand.append((day_hi, False))
-        if ctx.get("prev_high") and ctx["prev_high"] > floor:
-            cand.append((ctx["prev_high"], False))
-        cand += [(o["lo"], False) for o in obs if o["dir"] == "bear" and o["valid"] and o["lo"] > floor]
-        tg = _merge(cand, r.level_gap, True)
-        for f in (0.25, 0.5, 0.75):
-            if len(tg) >= 2:
-                break
-            p = max(z, ltp) + f * adr_abs
-            if not tg or p > tg[-1][0] * (1 + r.level_gap):
-                tg.append((p, True))
-        ex = [(o["lo"], False) for o in mine[:-1] if o["lo"] < stop]
-        ex += [(p, False) for p in _unbroken(bars, sl, "l", False) if p < stop]
-        if day_open < stop:
-            ex.append((day_open, False))
-        if ctx.get("prev_close") and day_lo > ctx["prev_close"] and ctx["prev_close"] < stop:
-            ex.append((ctx["prev_close"], False))  # unfilled gap
-        extras = _merge(ex, r.level_gap, False)[:3]
-        labels = {"stop": "S1", "t1": "R1", "t2": "R2", "extras": ["S2", "S3", "S4"]}
-        risk = z - stop
+        above = [lv for lv in ladder if lv[0] > ltp * 1.0005]
+        below = [lv for lv in reversed(ladder) if lv[0] < ltp * 0.9995]
     else:
-        z_lo = min(ob["lo"], max(ltp, last["h"]))
-        zone = (z_lo, ob["lo"])
-        z = (zone[0] + zone[1]) / 2
-        stop = ob["hi"] * (1 + r.stop_buffer)
-        ceil = ltp * (1 - 0.0005)
-        cand = [(p, False) for p in _unbroken(bars, sl, "l", False) if p < ceil]
-        if day_lo < ceil:
-            cand.append((day_lo, False))
-        if ctx.get("prev_low") and ctx["prev_low"] < ceil:
-            cand.append((ctx["prev_low"], False))
-        cand += [(o["hi"], False) for o in obs if o["dir"] == "bull" and o["valid"] and o["hi"] < ceil]
-        tg = _merge(cand, r.level_gap, False)
-        for f in (0.25, 0.5, 0.75):
-            if len(tg) >= 2:
-                break
-            p = min(z, ltp) - f * adr_abs
-            if not tg or p < tg[-1][0] * (1 - r.level_gap):
-                tg.append((p, True))
-        ex = [(o["hi"], False) for o in mine[:-1] if o["hi"] > stop]
-        ex += [(p, False) for p in _unbroken(bars, sh, "h", True) if p > stop]
-        if day_open > stop:
-            ex.append((day_open, False))
-        if ctx.get("prev_close") and day_hi < ctx["prev_close"] and ctx["prev_close"] > stop:
-            ex.append((ctx["prev_close"], False))
-        extras = _merge(ex, r.level_gap, True)[:3]
-        labels = {"stop": "R1", "t1": "S1", "t2": "S2", "extras": ["R2", "R3", "R4"]}
-        risk = stop - z
-    t1 = tg[0] if tg else None
-    t2 = tg[1] if len(tg) > 1 else t1
-    rr = None
-    if t2 and risk > 0:
-        rr = ((t2[0] - z) if bull else (z - t2[0])) / risk
+        above = [lv for lv in reversed(ladder) if lv[0] < ltp * 0.9995]  # "ahead" = lower prices
+        below = [lv for lv in ladder if lv[0] > ltp * 1.0005]           # "behind" = higher prices
+    if not above:
+        return None, "beyond ladder"
+    mine = [o for o in obs if o["dir"] == side and o["valid"] and (o["hi"] <= ltp if bull else o["lo"] >= ltp)]
+    ob = mine[-1] if mine else None
+    gap = r.min_stop_pct
+    beyond = lambda lv, edge: lv[0] < edge * (1 - gap) if bull else lv[0] > edge * (1 + gap)  # noqa: E731
+    stop_lv = None
+    if ob:
+        edge = ob["lo"] if bull else ob["hi"]
+        stop_lv = next((lv for lv in below if beyond(lv, edge)), None)
+    if ob and stop_lv:
+        zone = (ob["lo"], ob["hi"])
+        entry = "OB"
+    else:
+        ob = None
+        e = below[0] if below else None
+        stop_lv = next((lv for lv in below[1:] if beyond(lv, e[0])), None) if e else None
+        if stop_lv is None:
+            return None, "no level behind price"
+        band = e[0] * r.zone_pct
+        zone = (e[0], e[0] + band) if bull else (e[0] - band, e[0])
+        entry = e[1]
+    z = (zone[0] + zone[1]) / 2
+    stop = stop_lv[0] * (1 - r.stop_buffer) if bull else stop_lv[0] * (1 + r.stop_buffer)
+    t1 = above[0]
+    t2 = above[1] if len(above) > 1 else None
+    risk = (z - stop) if bull else (stop - z)
+    goal = (t2 or t1)[0]
+    rr = (((goal - z) if bull else (z - goal)) / risk) if risk > 0 else None
     return {
-        "dir": side, "ob": {"lo": ob["lo"], "hi": ob["hi"], "t0": ob["t0"], "t1": ob["t1"]},
-        "zone": [zone[0], zone[1]], "z": z, "stop": stop,
-        "t1": t1[0] if t1 else None, "t2": t2[0] if t2 else None,
-        "proj": [bool(t1 and t1[1]), bool(t2 and t2[1])],
-        "extras": [p for p, _ in extras], "labels": labels,
+        "dir": side, "entry": entry,
+        "ob": {"lo": ob["lo"], "hi": ob["hi"], "t0": ob["t0"], "t1": ob["t1"]} if ob else None,
+        "zone": [zone[0], zone[1]], "z": z, "stop": stop, "t1": t1[0], "t2": t2[0] if t2 else None,
+        "labels": {"stop": stop_lv[1], "t1": t1[1], "t2": t2[1] if t2 else "–"},
         "rr": rr, "riskPct": risk / z * 100.0 if z else None,
-    }
+        "status": "OPEN",
+    }, ""
+
+
+DONE = ("STOPPED", "T2 HIT")
+
+
+def update_plan(p: dict, closed: list[dict], ltp: float) -> dict:
+    """Advance a locked plan's status. Levels never change here.
+
+    STOPPED  = a closed 5m bar after the lock closed beyond the stop.
+    T1 / T2 HIT = price has traded through the target since the lock (sticky).
+    """
+    if p["status"] in DONE:
+        return p
+    bull = p["dir"] == "bull"
+    after = closed[p["lockedN"]:]
+    p["hi"] = max([p["hi"], ltp] + [b["h"] for b in after])
+    p["lo"] = min([p["lo"], ltp] + [b["l"] for b in after])
+    if any((b["c"] < p["stop"]) if bull else (b["c"] > p["stop"]) for b in after):
+        p["status"] = "STOPPED"
+    elif p["t2"] is not None and ((p["hi"] >= p["t2"]) if bull else (p["lo"] <= p["t2"])):
+        p["status"] = "T2 HIT"
+    elif (p["hi"] >= p["t1"]) if bull else (p["lo"] <= p["t1"]):
+        p["status"] = "T1 HIT"
+    elif min(p["zone"]) <= ltp <= max(p["zone"]):
+        p["status"] = "IN ZONE"
+    elif p["status"] not in ("T1 HIT",):
+        p["status"] = "OPEN"
+    if p["status"] in DONE:
+        p["doneN"] = len(closed)
+    return p
 
 
 def volume_profile(bars: list[dict], bins: int = 18) -> Optional[dict]:
@@ -328,7 +347,7 @@ def choose_picks(board: list[dict], r: Rules) -> dict[str, str]:
         if st["ev"]:
             rules[st["s"]] = "NOT PICKED · event risk"
         elif st.get("setup") is None:
-            rules[st["s"]] = "NOT PICKED · no setup"
+            rules[st["s"]] = "NOT PICKED · " + (st.get("noset") or "no setup")
         elif per_sector.get(st["sec"], 0) >= r.sector_cap:
             rules[st["s"]] = "NOT PICKED · sector cap"
         elif picked >= r.picks:
@@ -359,6 +378,7 @@ class Engine:
         self.board: dict = {"status": {}, "stocks": []}
         self.history: dict = {"t0": None, "bars": {}}
         self._rows: dict[str, dict] = {}
+        self._plans: dict[str, dict] = {}  # symbol -> locked trade plan for the session
 
     # ------------------------------------------------------------ per stock
     def _analyze(self, d: dict, now_ts: int) -> Optional[dict]:
@@ -406,6 +426,47 @@ class Engine:
             "_path": path_series,
         }
 
+    # ------------------------------------------------------------ locked plans
+    def _plan(self, x: dict, now_ts: Optional[int], lock: bool = True) -> Optional[dict]:
+        """The stock's trade plan. Created once on the fixed ladder, then only its status moves.
+
+        A new plan is made when the stock changes side, on a new session, or at the first 5m close
+        after the previous plan finished (stopped or T2 hit).
+        """
+        r, closed = self.r, x["_closed"]
+        ladder = fixed_ladder(x["_ctx"], closed, r)
+        p = self._plans.get(x["s"])
+        if p and (p["date"] != x["date"] or p["dir"] != x["side"]):
+            p = None
+        if p and p["status"] in DONE and len(closed) > p["doneN"]:
+            p = None
+        if p is None:
+            p, why = plan_setup(ladder, x["_obs"], x["side"], x["ltp"], r)
+            if p is None:
+                x["noset"] = why
+                return None
+            p.update(date=x["date"], lockedAt=now_ts, lockedN=len(closed), hi=x["ltp"], lo=x["ltp"], doneN=None)
+            if not lock:
+                return {**p, "ladder": ladder, "locked": False}
+            self._plans[x["s"]] = p
+        elif lock and p["entry"] != "OB" and p["status"] == "OPEN":
+            # an order block that forms later tightens the entry; stop and targets stay put
+            bull = p["dir"] == "bull"
+            obs = [o for o in x["_obs"] if o["dir"] == p["dir"] and o["valid"]
+                   and ((p["stop"] < o["lo"] and o["hi"] <= x["ltp"]) if bull else (p["stop"] > o["hi"] and o["lo"] >= x["ltp"]))]
+            if obs:
+                ob = obs[-1]
+                p["entry"], p["ob"] = "OB", {"lo": ob["lo"], "hi": ob["hi"], "t0": ob["t0"], "t1": ob["t1"]}
+                p["zone"] = [ob["lo"], ob["hi"]]
+                p["z"] = (ob["lo"] + ob["hi"]) / 2
+                risk = (p["z"] - p["stop"]) if bull else (p["stop"] - p["z"])
+                goal = p["t2"] if p["t2"] is not None else p["t1"]
+                p["rr"] = (((goal - p["z"]) if bull else (p["z"] - goal)) / risk) if risk > 0 else None
+                p["riskPct"] = risk / p["z"] * 100.0
+        if lock:
+            update_plan(p, closed, x["ltp"])
+        return {**p, "ladder": ladder, "locked": lock}
+
     # ------------------------------------------------------------ full pass
     def compute(self) -> dict:
         r = self.r
@@ -434,8 +495,7 @@ class Engine:
         for x in rows:
             x["setup"] = None
             if x["s"] in on_board:
-                x["setup"] = trade_setup(x["_closed"] or x["_bars"], x["_obs"], x["side"], x["ltp"],
-                                         x["_ctx"], x["open"], r)
+                x["setup"] = self._plan(x, now_ts)
         rules = {**choose_picks(board_bull, r), **choose_picks(board_bear, r)}
         picks = {"bull": [x["s"] for x in board_bull if rules[x["s"]].startswith("PICK")],
                  "bear": [x["s"] for x in board_bear if rules[x["s"]].startswith("PICK")]}
@@ -515,8 +575,7 @@ class Engine:
         x = self._rows.get(sym)
         if x is None:
             return None
-        setup = x["setup"] or trade_setup(x["_closed"] or x["_bars"], x["_obs"], x["side"], x["ltp"],
-                                          x["_ctx"], x["open"], self.r)
+        setup = x["setup"] or self._plan(x, None, lock=False)
         return {
             "stock": _public(x), "setup": _round_setup(setup),
             "candles": [[b["t"], b["o"], b["h"], b["l"], b["c"], b.get("v") or 0] for b in x["_bars"]],
@@ -530,14 +589,15 @@ class Engine:
 def _round_setup(s: Optional[dict]) -> Optional[dict]:
     if not s:
         return None
-    out = dict(s)
+    keep = ("dir", "entry", "labels", "status", "lockedAt", "locked")
+    out = {k: s.get(k) for k in keep}
     for k in ("z", "stop", "t1", "t2"):
-        out[k] = _r(s[k])
+        out[k] = _r(s.get(k))
     out["zone"] = [_r(v) for v in s["zone"]]
-    out["extras"] = [_r(v) for v in s["extras"]]
-    out["rr"] = _r(s["rr"], 1)
-    out["riskPct"] = _r(s["riskPct"])
-    out["ob"] = {**s["ob"], "lo": _r(s["ob"]["lo"]), "hi": _r(s["ob"]["hi"])}
+    out["rr"] = _r(s.get("rr"), 1)
+    out["riskPct"] = _r(s.get("riskPct"))
+    out["ob"] = {**s["ob"], "lo": _r(s["ob"]["lo"]), "hi": _r(s["ob"]["hi"])} if s.get("ob") else None
+    out["ladder"] = [[_r(p), n] for p, n in s.get("ladder", [])]
     return out
 
 
